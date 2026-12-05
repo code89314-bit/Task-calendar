@@ -125,7 +125,7 @@ h2{font-size:.78rem;letter-spacing:.12em;color:var(--muted);margin:26px 0 10px;f
 .radios{display:flex;gap:6px;flex-wrap:wrap}
 .radios label{display:flex;gap:4px;align-items:center;font-size:.9rem;padding:6px 10px;border:1px solid var(--line);border-radius:8px;cursor:pointer}
 .radios input{accent-color:var(--accent)}
-.chips.dows{grid-template-columns:repeat(6,minmax(0,1fr))}
+.chips.dows{grid-template-columns:repeat(7,minmax(0,1fr))}
 /* today's checklist */
 .alert{background:var(--warn-soft);border:1px solid var(--warn);border-radius:12px;padding:10px 14px;display:grid;gap:4px;margin-bottom:10px}
 .alert b{color:var(--warn);font-size:.8rem;letter-spacing:.06em}
@@ -257,7 +257,7 @@ function dayInfo(d){
   const hol=HOLIDAYS[iso(d)]||"";
   const closed=dow===0||!!(e&&e.closed)||(!!hol&&!(e&&e.open));
   const off=e?e.off.slice():(dow===6?v.satOff.slice():[]);
-  return {closed,off,v,hol};
+  return {closed,off,v,hol,duty:(e&&e.duty)||[]};
 }
 /* how many days of work this business day covers (itself + following closed days) */
 function volume(d){
@@ -287,6 +287,8 @@ function tasksFor(d,a){
   if(a.closed) return [];
   const role=a.res[ME]||"";
   if(!role||role==="休") return [];
+  if(a.duty){const k0=iso(d),dw=d.getUTCDay();
+    return tasks.filter(tk=>tk.job==="日直"&&(tk.when==="daily"||(tk.when==="weekly"&&(tk.dows||[]).includes(dw))||(tk.when==="date"&&tk.date===k0))).sort((x,y)=>(x.time||"~").localeCompare(y.time||"~"));}
   const n=volume(d), k=iso(d), dow=d.getUTCDay();
   const cv=(a.cover||{})[ME]||[];
   return tasks.filter(tk=>{
@@ -318,6 +320,7 @@ function unusual(d,a){
   if(a.closed) return [];
   const me=ME, role=a.res[me]||"";
   if(!role||role==="休") return [];
+  if(a.duty) return [{h:"日直の日",s:tasksFor(d,a).map(tk=>tk.name).join("、")}];
   /* "normal" = what I would do if nobody were absent this week */
   const usual=(assign(d,true).res||{})[me]||"";
   const out=[], list=tasksFor(d,a);
@@ -344,7 +347,11 @@ function unusual(d,a){
 }
 function assign(d,noOff){
   const info0=dayInfo(d), info=noOff?Object.assign({},info0,{off:[]}):info0, v=info.v;
-  if(info.closed) return {closed:true,info,v};
+  if(info.closed){
+    /* a closed day (Sunday, holiday) with people on 日直: they work as 日直, everyone else is off */
+    if(info.duty.length){const res={};names(v).forEach(p=>res[p]=info.duty.includes(p)?"日直":"休");return {closed:false,duty:true,info,v,res,base:{},note:{},cover:{},extra:[]};}
+    return {closed:true,info,v};
+  }
   const L=v.seq.length, wk=Math.round((monday(d)-monday(fromIso(v.from)))/(7*DAY));
   const base={}, res={}, note={};
   v.rot.forEach(r=>{const i=v.seq.indexOf(r.job); base[r.name]=i<0||!L?"":v.seq[((i+wk)%L+L)%L];});
@@ -420,7 +427,7 @@ function renderUp(){
   const out=[];
   for(let i=0;out.length<12&&i<40;i++){
     const d=new Date(t.getTime()+i*DAY);
-    if(d.getUTCDay()===0) continue;
+    if(d.getUTCDay()===0&&!assign(d).duty) continue;
     const a=assign(d), me=ME;
     let role,why="",tag="";
     if(a.closed){role="病院休み";}
@@ -445,7 +452,7 @@ function renderCal(){
   for(let n=1;n<=days;n++){
     const d=new Date(Date.UTC(y,m,n)), k=iso(d), a=assign(d), dow=d.getUTCDay(), me=ME;
     const r=a.closed?"":short(a.res[me])+(((a.cover||{})[me]||[]).length?"+"+a.cover[me].join(""):"");
-    const offs=a.closed?(dow===0?"":"休診"):a.info.off.join(" ");
+    const offs=a.closed?(dow===0?"":"休診"):a.duty?"日直 "+a.info.duty.join(" "):a.info.off.join(" ");
     const nt=tasksFor(d,a).length, vn=a.closed?0:volume(d);
     const cls=["day","s"+dow,k===sel?"sel":"",k===iso(t)?"today":"",d<t?"past":""].join(" ");
     h+=`<button type="button" class="${cls}" id="c${k}" data-k="${k}" aria-label="${fmt(d)} ${a.closed?"休み":esc(a.res[me]||"")}">
@@ -455,7 +462,13 @@ function renderCal(){
 }
 function renderEd(){
   const d=fromIso(sel), a=assign(d), v=a.v, ed=document.getElementById("ed");
-  if(d.getUTCDay()===0){ed.innerHTML=`<h3>${fmt(d)}</h3><p class="hint">日曜は休みです。</p>`;return;}
+  if(d.getUTCDay()===0||a.info.closed){
+    const sun=d.getUTCDay()===0, dset=new Set(a.info.duty), tl0=tasksFor(d,a);
+    ed.innerHTML=`<h3>${fmt(d)}（${sun?"日曜":a.info.hol?esc(a.info.hol):"病院休み"}）</h3>`+(tl0.length?`<div><span class="hint">この日のタスク（日直）</span>${tkHtml(tl0)}</div>`:"")
+      +`<p class="hint">日直に入る人を選んでください</p><div class="chips">${names(v).map(p=>`<button type="button" class="chip${p===ME?" me":""}" data-duty="${esc(p)}" aria-pressed="${dset.has(p)}">${esc(p)}</button>`).join("")}</div>`
+      +(sun?"":`<label class="closed"><input type="checkbox" id="closed" checked> 病院休み${a.info.hol?"（祝日は自動で休み。出勤日ならチェックを外す）":"（祝日など）"}</label>`);
+    return;
+  }
   const offSet=new Set(a.info.off), all=names(v);
   const vn=a.closed?0:volume(d), tl=tasksFor(d,a);
   let h=`<h3>${fmt(d)}の休み${a.info.hol?`<span class="why">（${esc(a.info.hol)}）</span>`:""}${vn>=2?volTag(vn):""}</h3>`+(tl.length?`<div><span class="hint">この日のタスク</span>${tkHtml(tl)}</div>`:"")+`
@@ -642,7 +655,7 @@ document.getElementById("setbody").addEventListener("change",e=>{
 /* ---------- tasks editor ---------- */
 let tdraft=null, tIdx=-1, tErr="", tDel=false;
 const WHEN={daily:"毎日",weekly:"曜日を選ぶ",teiki:"定期打ち出し（締切の前の営業日）",pre:"休み前の日（3日分以上）",date:"日付を指定"};
-function jobChoices(){return [""].concat(curV().seq,["フリー","フリー1","フリー2","フリー3","フリー4"],curV().fixed.filter(f=>f.floor).map(f=>"受け持ち:"+wardOf(f.floor)),["PHS"]);}
+function jobChoices(){return [""].concat(curV().seq,["フリー","フリー1","フリー2","フリー3","フリー4","日直"],curV().fixed.filter(f=>f.floor).map(f=>"受け持ち:"+wardOf(f.floor)),["PHS"]);}
 function whenText(tk){
   if(tk.when==="daily") return "毎日";
   if(tk.when==="teiki") return "定期打ち出し（締切 "+(tk.dows||[]).slice().sort().map(i=>W[i]).join("・")+"曜の前の営業日）";
@@ -664,7 +677,7 @@ function renderTasks(){
     <label class="fld"><span>区切り（チェックリストのどこに入れるか）</span><select id="t-slot"><option value="">時刻から自動</option>${SLOTS.map(x=>`<option ${v.slot===x?"selected":""}>${x}</option>`).join("")}</select></label>
     <label class="fld"><span>時刻・締切（なくてもよい）</span><input type="text" id="t-time" value="${esc(v.time||"")}" placeholder="例：10:00まで"></label>
     <div class="fld"><span>いつ</span><div class="radios">${Object.keys(WHEN).map(k=>`<label><input type="radio" name="t-when" id="tw-${k}" value="${k}" ${v.when===k?"checked":""}>${WHEN[k]}</label>`).join("")}</div></div>
-    ${v.when==="weekly"||v.when==="teiki"?`<div class="fld"><span>${v.when==="teiki"?"定期の締切の曜日（締切が休みなら前の営業日にずれ、打ち出しはその前の営業日）":"曜日"}</span><div class="chips dows">${[1,2,3,4,5,6].map(i=>`<button type="button" class="chip" data-dow="${i}" aria-pressed="${(v.dows||[]).includes(i)}">${W[i]}</button>`).join("")}</div></div>`:""}
+    ${v.when==="weekly"||v.when==="teiki"?`<div class="fld"><span>${v.when==="teiki"?"定期の締切の曜日（締切が休みなら前の営業日にずれ、打ち出しはその前の営業日）":"曜日"}</span><div class="chips dows">${[1,2,3,4,5,6,0].map(i=>`<button type="button" class="chip" data-dow="${i}" aria-pressed="${(v.dows||[]).includes(i)}">${W[i]}</button>`).join("")}</div></div>`:""}
     ${v.when==="date"?`<label class="fld"><span>日付</span><input type="date" id="t-date" value="${esc(v.date||"")}"></label>`:""}
     ${v.when==="pre"?`<p class="hint">病院休みの前で、3日分以上の業務になる日に表示します（祝日の前の土曜など）。</p>`:""}
     <label class="fld"><span>自分の担当がこの業務の日だけ</span><select id="t-job">${jobChoices().map(j=>`<option value="${esc(j)}" ${j===(v.job||"")?"selected":""}>${j?esc(j==="PHS"?"PHS（注射の日・病棟を受け持つ日）":j.startsWith("受け持ち:")?j.slice(5)+"病棟を受け持つ日":disp(j)):"担当に関係なく表示"}</option>`).join("")}</select></label>
@@ -722,6 +735,13 @@ document.getElementById("grid").addEventListener("click",e=>{
 });
 document.getElementById("ed").addEventListener("click",e=>{
   const b=e.target.closest(".chip");if(!b)return;
+  if(b.dataset.duty){
+    if(!offLoaded){setStatus("休みのデータを読み込み中です。読み込みが終わってから入力してください");return;}
+    const info=dayInfo(fromIso(sel)), p=b.dataset.duty, prev=state.days[sel]||{off:info.off,closed:false};
+    const duty=info.duty.includes(p)?info.duty.filter(x=>x!==p):info.duty.concat(p);
+    state.days[sel]=Object.assign({},prev,{off:prev.off||info.off,duty});
+    renderAll();scheduleSave();return;
+  }
   if(!offLoaded){setStatus("休みのデータを読み込み中です。読み込みが終わってから入力してください");return;}
   const info=dayInfo(fromIso(sel)), p=b.dataset.p;
   const off=info.off.includes(p)?info.off.filter(x=>x!==p):info.off.concat(p);
@@ -734,6 +754,7 @@ document.getElementById("ed").addEventListener("change",e=>{
   if(!offLoaded){e.target.checked=!e.target.checked;setStatus("休みのデータを読み込み中です。読み込みが終わってから入力してください");return;}
   const info=dayInfo(fromIso(sel));
   const rec={off:info.off,closed:e.target.checked};
+  if(info.duty.length) rec.duty=info.duty;
   if(info.hol&&!e.target.checked) rec.open=true;
   state.days[sel]=rec;
   renderAll();scheduleSave();
